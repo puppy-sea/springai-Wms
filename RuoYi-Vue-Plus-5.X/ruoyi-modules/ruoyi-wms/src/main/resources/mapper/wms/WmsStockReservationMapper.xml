@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.dromara.wms.mapper.WmsStockReservationMapper">
+
+    <!--
+        行级 CAS 状态迁移 (S16)
+        affected=1 才执行后续副作用; affected=0 由 Service 走 H1 SELECT 细分第三态。
+        注意: XML 原生 SQL 不会被 MyBatis-Plus 自动追加逻辑删除条件, 需手写 deleted = 0。
+    -->
+    <update id="casUpdateStatus">
+        UPDATE wms_stock_reservation
+        SET reservation_status = #{toStatus},
+            version            = version + 1,
+            last_op            = #{lastOp}
+            <if test="confirmTime != null">, confirm_time = #{confirmTime}</if>
+            <if test="releaseTime != null">, release_time = #{releaseTime}</if>
+        WHERE id = #{id}
+          AND reservation_status = #{fromStatus}
+          AND version = #{version}
+          AND deleted = 0
+    </update>
+
+    <!-- R1 补偿: CAS revert_applied 0->1 (仅已释放单) -->
+    <update id="casMarkRevertApplied">
+        UPDATE wms_stock_reservation
+        SET revert_applied = 1
+        WHERE id = #{id}
+          AND revert_applied = 0
+          AND reservation_status = 4
+          AND deleted = 0
+    </update>
+
+    <!-- TTL 扫表: PENDING 且过期 -->
+    <select id="selectPendingExpired" resultType="org.dromara.wms.domain.WmsStockReservation">
+        SELECT id, order_id, reservation_no, biz_no, reserved_qty, sku_id, expire_time, reservation_status
+        FROM wms_stock_reservation
+        WHERE reservation_status = 1
+          AND expire_time IS NOT NULL
+          AND expire_time &lt; #{now}
+          AND deleted = 0
+        ORDER BY expire_time ASC
+        LIMIT #{limit}
+    </select>
+
+</mapper>

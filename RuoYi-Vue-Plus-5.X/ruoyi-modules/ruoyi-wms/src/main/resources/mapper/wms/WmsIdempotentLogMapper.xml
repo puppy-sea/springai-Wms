@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.dromara.wms.mapper.WmsIdempotentLogMapper">
+
+    <!-- wms_idempotent_log 无 deleted 列, 无需逻辑删除条件 -->
+
+    <!-- 落结果 (聚焦 update, 不触碰 owner/heartbeat) -->
+    <update id="updateResult">
+        UPDATE wms_idempotent_log
+        SET process_status = #{processStatus},
+            <if test="resultCode != null">result_code = #{resultCode},</if>
+            <if test="resultMsg != null">result_msg = #{resultMsg},</if>
+            <if test="canonicalItems != null">canonical_items = #{canonicalItems},</if>
+            process_time = #{processTime}
+        WHERE idempotent_key = #{idempotentKey}
+    </update>
+
+    <!--
+        R2 接管: 超时抢占 PROCESSING 记录
+        WHERE process_status=1 AND owner_instance=#{oldOwner} 保证只有原持有方失联时才能换主
+    -->
+    <update id="casTakeover">
+        UPDATE wms_idempotent_log
+        SET owner_instance      = #{newOwner},
+            processing_expire_at = #{newExpireAt},
+            heartbeat_at        = #{heartbeatAt}
+        WHERE idempotent_key = #{idempotentKey}
+          AND process_status = 1
+          AND owner_instance = #{oldOwner}
+    </update>
+
+    <!-- R2 心跳续期 -->
+    <update id="heartbeat">
+        UPDATE wms_idempotent_log
+        SET heartbeat_at        = #{heartbeatAt},
+            processing_expire_at = #{newExpireAt}
+        WHERE idempotent_key = #{idempotentKey}
+          AND process_status = 1
+          AND owner_instance = #{owner}
+    </update>
+
+    <!-- R2 兜底: 查超时 PROCESSING -->
+    <select id="selectExpiredProcessing" resultType="org.dromara.wms.domain.WmsIdempotentLog">
+        SELECT id, idempotent_key, process_status, processing_expire_at, owner_instance
+        FROM wms_idempotent_log
+        WHERE process_status = 1
+          AND processing_expire_at IS NOT NULL
+          AND processing_expire_at &lt; #{expireBefore}
+        LIMIT #{limit}
+    </select>
+
+    <!-- R2 兜底: 标记超时 FAIL -->
+    <update id="casMarkTimeoutFail">
+        UPDATE wms_idempotent_log
+        SET process_status = 3,
+            result_code    = 'TIMEOUT',
+            result_msg     = 'processing expired, force fail by cleanup job',
+            process_time   = NOW()
+        WHERE idempotent_key = #{idempotentKey}
+          AND process_status = 1
+    </update>
+
+</mapper>
